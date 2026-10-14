@@ -2108,19 +2108,25 @@ fn login_shell(error: bool) -> Markup {
                     media="(prefers-color-scheme: dark)";
                 link rel="stylesheet" href="/assets/dockdoe.css";
             }
-            body.login-body {
-                form.login method="post" action="/login" {
-                    (brand())
-                    @if error {
-                        p.login-error { "Invalid username or password." }
+            body {
+                // The wrapper is load-bearing: Proton Pass ignores a `body > form`
+                // that holds 70% or more of the page's elements, taking it for an
+                // ASP.NET-style form around the whole page, and then offers no
+                // autofill for its fields.
+                main.login-main {
+                    form.login method="post" action="/login" {
+                        (brand())
+                        @if error {
+                            p.login-error { "Invalid username or password." }
+                        }
+                        label."visually-hidden" for="username" { "Username" }
+                        input #username type="text" name="username" placeholder="Username"
+                            autocomplete="username" autofocus required;
+                        label."visually-hidden" for="password" { "Password" }
+                        input #password type="password" name="password" placeholder="Password"
+                            autocomplete="current-password" required;
+                        button type="submit" { "Log in" }
                     }
-                    label."visually-hidden" for="username" { "Username" }
-                    input #username type="text" name="username" placeholder="Username"
-                        autocomplete="username" autofocus required;
-                    label."visually-hidden" for="password" { "Password" }
-                    input #password type="password" name="password" placeholder="Password"
-                        autocomplete="current-password" required;
-                    button type="submit" { "Log in" }
                 }
             }
         }
@@ -2803,6 +2809,13 @@ mod tests {
         assert!(html.contains("2026-06-12 10:15:30</span> started\n"));
         // …while prefix-less lines pass through untouched.
         assert!(html.contains("plain line\n"));
+    }
+
+    #[test]
+    fn login_form_is_not_a_direct_child_of_body() {
+        // Password managers skip a form that is the page itself (see login_shell).
+        let html = login_shell(false).into_string();
+        assert!(html.contains(r#"<body><main class="login-main"><form class="login""#));
     }
 
     #[test]

@@ -126,7 +126,7 @@ header.host .logout:hover { color: var(--accent); }
 main { padding: 1.25rem; max-width: 1100px; margin: 0 auto; }
 
 /* Login page: a single centred card, no header or live machinery. */
-.login-body {
+.login-main {
   min-height: 100vh;
   display: flex;
   align-items: center;

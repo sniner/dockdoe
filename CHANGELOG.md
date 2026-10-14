@@ -3,6 +3,13 @@
 All notable, user-facing changes to DockDoe. The format is based on
 [Keep a Changelog](https://keepachangelog.com).
 
+## [Unreleased]
+
+### Fixed
+
+- **Login page and Proton Pass**: Proton Pass did not recognise the login form and offered no
+  autofill for username and password
+
 ## [0.13.0] — 2026-09-18
 
 ### Changed
