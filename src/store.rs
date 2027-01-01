@@ -21,7 +21,7 @@
 //! methods are synchronous; async callers should wrap them in
 //! `tokio::task::spawn_blocking`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
@@ -310,6 +310,46 @@ impl Store {
             }
         }
         tx.commit().context("commit trend transaction")?;
+        Ok(())
+    }
+
+    /// The recorded stop requests of one host: container id to the time of the
+    /// latest one, in Unix nanoseconds.
+    pub fn container_stops(&self, host: &str) -> Result<HashMap<String, i64>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, stopped_at_ns FROM container_stop WHERE host = ?1")
+            .context("prepare container stop query")?;
+        let rows = stmt
+            .query_map([host], |r| Ok((r.get(0)?, r.get(1)?)))
+            .context("query container stops")?;
+        rows.collect::<rusqlite::Result<_>>()
+            .context("read container stops")
+    }
+
+    /// Record that a container was stopped on request, replacing an earlier
+    /// record for the same container.
+    pub fn insert_container_stop(&self, host: &str, id: &str, stopped_at_ns: i64) -> Result<()> {
+        self.lock()
+            .execute(
+                "INSERT OR REPLACE INTO container_stop (host, id, stopped_at_ns)
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![host, id, stopped_at_ns],
+            )
+            .context("insert container stop")?;
+        Ok(())
+    }
+
+    /// Delete the stop records of the given containers.
+    pub fn delete_container_stops(&self, host: &str, ids: &[String]) -> Result<()> {
+        let conn = self.lock();
+        for id in ids {
+            conn.execute(
+                "DELETE FROM container_stop WHERE host = ?1 AND id = ?2",
+                [host, id],
+            )
+            .context("delete container stop")?;
+        }
         Ok(())
     }
 
@@ -988,6 +1028,13 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS container_stop (
+    host          TEXT    NOT NULL,
+    id            TEXT    NOT NULL,
+    stopped_at_ns INTEGER NOT NULL,
+    PRIMARY KEY (host, id)
+) WITHOUT ROWID;
 ";
 
 /// The wide trend table: one row per container and bucket, every metric's

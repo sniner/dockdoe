@@ -29,7 +29,7 @@ enum Status {
     Up,
     /// Running but the healthcheck reports unhealthy.
     Unhealthy,
-    /// Not running (exited, dead, restarting, …).
+    /// Not running (exited, stopped, dead, restarting, …).
     Down,
 }
 
@@ -287,6 +287,16 @@ mod tests {
         assert!(t.evaluate(2_000, &[up("a")]).is_empty()); // recovered in time
         // ...and stays up well past the old deadline: nothing fires.
         assert!(t.evaluate(40_000, &[up("a")]).is_empty());
+    }
+
+    #[test]
+    fn a_requested_stop_is_reported_once_like_any_other() {
+        let mut t = tracker(0);
+        t.evaluate(0, &[up("a")]);
+        // The stop event can arrive a cycle after the exit was seen.
+        assert_eq!(t.evaluate(1_000, &[down("a")]).len(), 1);
+        let stopped = container("a", ContainerState::Stopped, HealthState::None);
+        assert!(t.evaluate(2_000, &[stopped]).is_empty());
     }
 
     #[test]

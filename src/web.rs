@@ -1560,7 +1560,8 @@ struct OverviewEntry<'a> {
     cpu: Option<f64>,
     mem: Option<u64>,
     /// Exited or dead — drawn as a red-rimmed hollow sector so an outage is
-    /// visible at a glance (mirrors the table's red state badge).
+    /// visible at a glance (mirrors the table's red state badge). Not set for a
+    /// container that was stopped on request; its sector stays empty.
     down: bool,
 }
 
@@ -2229,12 +2230,14 @@ fn host_index_page(hosts: &[String], auth_enabled: bool) -> Markup {
 }
 
 /// Container tally for the header, bucketed the way the badge colours are:
-/// running (green), exited (red), everything else lumped as "other".
+/// running (green), exited (red), stopped and everything else (grey), the
+/// latter lumped as "other".
 #[derive(Debug, PartialEq, Eq)]
 struct ContainerCounts {
     total: usize,
     running: usize,
     exited: usize,
+    stopped: usize,
     other: usize,
     unhealthy: usize,
 }
@@ -2245,6 +2248,7 @@ impl ContainerCounts {
             total: containers.len(),
             running: 0,
             exited: 0,
+            stopped: 0,
             other: 0,
             unhealthy: 0,
         };
@@ -2252,6 +2256,7 @@ impl ContainerCounts {
             match c.state {
                 ContainerState::Running => counts.running += 1,
                 ContainerState::Exited => counts.exited += 1,
+                ContainerState::Stopped => counts.stopped += 1,
                 _ => counts.other += 1,
             }
             if c.health == HealthState::Unhealthy {
@@ -2273,6 +2278,9 @@ fn container_counts_metric(counts: &ContainerCounts) -> Markup {
                 span.count-ok { " · " (counts.running) " running" }
                 @if counts.exited > 0 {
                     span.count-err { " · " (counts.exited) " exited" }
+                }
+                @if counts.stopped > 0 {
+                    span.count-idle { " · " (counts.stopped) " stopped" }
                 }
                 @if counts.other > 0 {
                     span.count-idle { " · " (counts.other) " other" }
@@ -2535,6 +2543,7 @@ fn state_name(state: ContainerState) -> &'static str {
         ContainerState::Paused => "paused",
         ContainerState::Restarting => "restarting",
         ContainerState::Stopping => "stopping",
+        ContainerState::Stopped => "stopped",
         ContainerState::Removing => "removing",
         ContainerState::Created => "created",
         ContainerState::Unknown => "unknown",
@@ -2904,15 +2913,17 @@ mod tests {
             c(ContainerState::Running, HealthState::Healthy),
             c(ContainerState::Running, HealthState::Unhealthy),
             c(ContainerState::Exited, HealthState::None),
+            c(ContainerState::Stopped, HealthState::None),
             c(ContainerState::Paused, HealthState::None),
             c(ContainerState::Created, HealthState::None),
         ];
         assert_eq!(
             ContainerCounts::of(&containers),
             ContainerCounts {
-                total: 5,
+                total: 6,
                 running: 2,
                 exited: 1,
+                stopped: 1,
                 other: 2,
                 unhealthy: 1,
             }
@@ -2923,6 +2934,7 @@ mod tests {
                 total: 0,
                 running: 0,
                 exited: 0,
+                stopped: 0,
                 other: 0,
                 unhealthy: 0,
             }
@@ -2966,12 +2978,16 @@ mod tests {
             disk_write_bps: None,
             ports: Vec::new(),
         };
+        let in_state = |mut c: ContainerMetrics, state| {
+            c.state = state;
+            c
+        };
         let dash = Dashboard {
             generated_at_unix_ms: 1000,
             cpu_count: 4,
             containers: vec![
-                c("zulu", None),
-                c("web", Some("beta")),
+                in_state(c("zulu", None), ContainerState::Exited),
+                in_state(c("web", Some("beta")), ContainerState::Stopped),
                 c("<evil>", Some("alpha")),
                 c("db", Some("beta")),
             ],
@@ -2990,6 +3006,9 @@ mod tests {
         assert_eq!(v["containers"][1]["cpu"], 1.5);
         assert_eq!(v["containers"][1]["mem"], 42);
         assert_eq!(v["containers"][1]["stack"], "beta");
+        // Only an exit nobody asked for is drawn as an outage.
+        assert_eq!(v["containers"][2]["down"], false);
+        assert_eq!(v["containers"][3]["down"], true);
         // No raw `<` survives — the seed can't close its <script> element.
         assert!(!json.contains('<'));
     }

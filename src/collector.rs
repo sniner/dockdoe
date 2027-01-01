@@ -5,6 +5,7 @@
 //! trend rollups to the store. Keeping collection off the request path means
 //! the UI never blocks on the Docker socket or the database.
 
+use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +14,7 @@ use tracing::{debug, error, info, warn};
 use crate::docker::DockerClient;
 use crate::model::Dashboard;
 use crate::notify::Notifier;
+use crate::stops::Stops;
 use crate::store::Store;
 use crate::trend::Bucketer;
 
@@ -126,6 +128,7 @@ pub async fn run(
 
         persist(
             &store,
+            docker.stops(),
             host.clone(),
             ts_ms,
             Arc::new(dashboard),
@@ -149,6 +152,7 @@ pub(crate) fn publish(shared: &SharedDashboard, dashboard: Dashboard) {
 /// pruning to those cutoffs. Failures are logged, not fatal.
 async fn persist(
     store: &Store,
+    stops: &Stops,
     host: String,
     ts_ms: u64,
     dashboard: Arc<Dashboard>,
@@ -156,12 +160,16 @@ async fn persist(
     prune_cutoffs: Option<(u64, u64)>,
 ) {
     let store = store.clone();
+    let stops = stops.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         store.insert_samples(&host, ts_ms, &dashboard.containers)?;
         store.insert_container_trends(&flushed.containers)?;
         if let Some((raw_cutoff_ms, trend_cutoff_ms)) = prune_cutoffs {
             let removed_raw = store.prune_raw(raw_cutoff_ms)?;
             let removed_trends = store.prune_trends(trend_cutoff_ms)?;
+            let existing: HashSet<&str> =
+                dashboard.containers.iter().map(|c| c.id.as_str()).collect();
+            stops.retain(&existing)?;
             // Row counts make retention behaviour diagnosable from the log —
             // "is pruning running, and how much does it chew per pass?"
             debug!(%host, removed_raw, removed_trends, "pruned aged-out data");

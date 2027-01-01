@@ -198,7 +198,8 @@ Pick this when you'd rather not run DockDoe on the monitored host: the proxy
 is a single generic container, and it can be locked down hard — one that
 denies writes (e.g. `POST=0`) makes the host **read-only** in DockDoe, whose
 action buttons and terminal disable automatically the moment the proxy
-returns a 403.
+returns a 403. DockDoe also reads `/events` (`EVENTS=1`, allowed by default in
+most proxies) to [tell stopped containers from exited ones](#stopped-or-exited).
 
 The tradeoffs: the Docker API travels the network — root-equivalent even when
 filtered, so keep it on a trusted network, behind TLS or Tailscale. All data
@@ -249,6 +250,19 @@ Both scales can be tuned:
   same whether it doubles 100 MiB or 4 GiB.
 - **`--overview-mem-cap`** — the memory value at the rim (default `64G`).
   Accepts binary sizes like `512M`, `64G`, `1T`, or plain bytes.
+
+### Stopped or exited
+
+Docker reports every container that is not running any more as *exited*, no
+matter whether you stopped it or the program ended by itself. DockDoe tells the
+two apart by reading Docker's events: a container is shown as **stopped** (grey)
+if DockDoe received the stop event for it, and as **exited** (red) otherwise.
+The exit code is not taken into account, because a program that fails can still
+return 0.
+
+A container that was stopped while DockDoe was not running is therefore usually
+shown as exited until you start and stop it again. `docker kill` does not count
+as a stop. Both states count as down for [notifications](#notifications).
 
 ### Request hardening
 

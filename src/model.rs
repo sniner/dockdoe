@@ -81,6 +81,9 @@ pub enum ContainerState {
     Removing,
     Dead,
     Stopping,
+    /// Exited because someone asked for it. Docker reports this as `exited` as
+    /// well; see [`crate::stops`] for how the two are told apart.
+    Stopped,
     /// Also the deserialization fallback, so a hub on an older DockDoe
     /// tolerates states a newer node may report one day.
     #[serde(other)]

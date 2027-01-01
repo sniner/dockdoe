@@ -14,6 +14,7 @@ mod docker;
 mod federation;
 mod model;
 mod notify;
+mod stops;
 mod store;
 mod trend;
 mod web;
@@ -32,6 +33,7 @@ use tracing_subscriber::EnvFilter;
 use crate::collector::Config;
 use crate::docker::{DockerClient, DockerHandle};
 use crate::notify::Notifier;
+use crate::stops::Stops;
 use crate::store::Store;
 
 /// DockDoe — a single-binary Docker host monitor with an embedded web UI.
@@ -203,10 +205,13 @@ async fn main() -> Result<()> {
             continue;
         }
 
-        let docker = DockerClient::connect_from(host_cfg)
+        let stops = Stops::load(name.clone(), store.clone())
+            .with_context(|| format!("loading recorded stops of host {name:?}"))?;
+        let docker = DockerClient::connect_from(host_cfg, stops.clone())
             .with_context(|| format!("connecting to host {name:?}"))?;
         let docker_handle = DockerHandle::connect_from(host_cfg)
             .with_context(|| format!("connecting to host {name:?}"))?;
+        tokio::spawn(stops::listen(docker_handle.clone(), stops));
         // CPU count scales the container CPU bars (a full bar is the whole host);
         // from the daemon's `info` (NCPU), falling back to local parallelism.
         let cpu_count = docker.cpu_count().await;

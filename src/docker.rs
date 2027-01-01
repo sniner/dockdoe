@@ -22,8 +22,8 @@ use bollard::models::{
     HealthStatusEnum, PortSummaryTypeEnum,
 };
 use bollard::query_parameters::{
-    InspectContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-    StatsOptionsBuilder,
+    EventsOptionsBuilder, InspectContainerOptionsBuilder, ListContainersOptionsBuilder,
+    LogsOptionsBuilder, StatsOptionsBuilder,
 };
 use bollard::{API_DEFAULT_VERSION, BollardRequest, Docker};
 use futures_util::{Stream, StreamExt};
@@ -31,11 +31,14 @@ use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use rustls::ClientConfig;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::io::AsyncWrite;
 use tracing::{debug, warn};
 
 use crate::config::HostConfig;
 use crate::model::{ContainerMetrics, ContainerState, HealthState, Port};
+use crate::stops::Stops;
 
 /// Read/write timeout for every bollard connection, in seconds (bollard's own
 /// default; long enough for slow `docker stop` graceful periods).
@@ -48,6 +51,15 @@ pub struct ExecSession {
     pub exec_id: String,
     pub output: Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     pub input: Pin<Box<dyn AsyncWrite + Send>>,
+}
+
+/// The daemon's report that a container was stopped on request.
+#[derive(Debug)]
+pub struct StopEvent {
+    /// Full container ID.
+    pub id: String,
+    /// When the stop was complete, in Unix nanoseconds.
+    pub at_ns: i64,
 }
 
 /// A lifecycle action that can be applied to a container.
@@ -86,6 +98,27 @@ impl DockerHandle {
     pub fn connect_from(cfg: &HostConfig) -> Result<Self> {
         Ok(Self {
             docker: connect_endpoint(cfg)?,
+        })
+    }
+
+    /// The stop events of this host: first those the daemon still has in memory
+    /// (it keeps the last 256 events of any kind), then new ones as they happen.
+    pub fn stop_events(&self) -> impl Stream<Item = Result<StopEvent>> {
+        let filters = HashMap::from([("type", vec!["container"]), ("event", vec!["stop"])]);
+        // Any time in the past makes the daemon send what it has in memory;
+        // without `since` it sends new events only.
+        let options = EventsOptionsBuilder::new()
+            .since("1")
+            .filters(&filters)
+            .build();
+        self.docker.events(Some(options)).filter_map(|event| async {
+            match event.context("reading the event stream") {
+                Ok(event) => Some(Ok(StopEvent {
+                    id: event.actor?.id?,
+                    at_ns: event.time_nano?,
+                })),
+                Err(err) => Some(Err(err)),
+            }
         })
     }
 
@@ -593,17 +626,25 @@ pub struct DockerClient {
     prev_cpu: HashMap<String, PrevCpu>,
     /// Previous network/block-I/O counters keyed by container ID.
     prev_io: HashMap<String, PrevIo>,
+    /// Stop requests seen on this host.
+    stops: Stops,
 }
 
 impl DockerClient {
     /// Connect to a configured Docker host (unix socket, plain tcp/http, or
     /// server-auth TLS https).
-    pub fn connect_from(cfg: &HostConfig) -> Result<Self> {
+    pub fn connect_from(cfg: &HostConfig, stops: Stops) -> Result<Self> {
         Ok(Self {
             docker: connect_endpoint(cfg)?,
+            stops,
             prev_cpu: HashMap::new(),
             prev_io: HashMap::new(),
         })
+    }
+
+    /// The stop requests this client tells stopped from exited containers by.
+    pub fn stops(&self) -> &Stops {
+        &self.stops
     }
 
     /// The host's logical CPU count from `docker info` (`NCPU`), used to scale
@@ -688,7 +729,34 @@ impl DockerClient {
         for summary in &summaries {
             out.push(self.build_metrics(summary, stats.get(id_of(summary)), now));
         }
+        for c in &mut out {
+            if c.state == ContainerState::Exited
+                && let Some(requested_at) = self.stops.requested_at(&c.id)
+                && let Some(finished_at) = self.finished_at(&c.id).await
+                && finished_at <= i128::from(requested_at)
+            {
+                c.state = ContainerState::Stopped;
+            }
+        }
         Ok(out)
+    }
+
+    /// When a container last ended, in Unix nanoseconds. A recorded stop is only
+    /// valid for the exit right before it: the container may have been started
+    /// and have crashed since, without the events of that being read.
+    async fn finished_at(&self, id: &str) -> Option<i128> {
+        let options = InspectContainerOptionsBuilder::new().build();
+        let info = self
+            .docker
+            .inspect_container(id, Some(options))
+            .await
+            .inspect_err(|err| debug!(%id, %err, "inspecting an exited container failed"))
+            .ok()?;
+        let finished_at = info.state?.finished_at?;
+        OffsetDateTime::parse(&finished_at, &Rfc3339)
+            .inspect_err(|err| debug!(%id, finished_at, %err, "unreadable FinishedAt"))
+            .ok()
+            .map(OffsetDateTime::unix_timestamp_nanos)
     }
 
     /// Fetch a single one-shot stats sample for one container.

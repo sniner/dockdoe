@@ -3,6 +3,16 @@
 All notable, user-facing changes to DockDoe. The format is based on
 [Keep a Changelog](https://keepachangelog.com).
 
+## [Unreleased]
+
+### Added
+
+- **Stopped containers**: a container that was stopped on request is now shown as "stopped" in
+  grey instead of "exited" in red, in the tables, the header and the overview discs. DockDoe has
+  to be running when the container is stopped; one that was stopped earlier stays "exited" until
+  it is started and stopped again. Notifications are unchanged. On a federated host the node needs
+  this version as well, and a socket proxy has to allow `/events`
+
 ## [0.13.1] — 2026-10-14
 
 ### Fixed

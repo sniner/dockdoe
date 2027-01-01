@@ -250,8 +250,8 @@ td.image { color: var(--muted); font-size: 0.85rem; }
 }
 .badge.running { background: rgba(63,185,80,0.15); color: var(--ok); }
 .badge.exited, .badge.dead { background: rgba(248,81,73,0.15); color: var(--err); }
-.badge.paused, .badge.restarting, .badge.stopping, .badge.removing,
-.badge.created, .badge.unknown { background: rgba(110,118,129,0.2); color: var(--idle); }
+.badge.paused, .badge.restarting, .badge.stopping, .badge.stopped,
+.badge.removing, .badge.created, .badge.unknown { background: rgba(110,118,129,0.2); color: var(--idle); }
 
 /* Exposed ports. Blue (the link/accent colour) reads as "clickable" and stays
    clear of the green/red/grey state badges. Inline after the state badge on the
