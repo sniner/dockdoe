@@ -3,6 +3,12 @@
 All notable, user-facing changes to DockDoe. The format is based on
 [Keep a Changelog](https://keepachangelog.com).
 
+## [Unreleased]
+
+### Added
+
+- **Unraid**: a template for the container with an icon, see "On Unraid" in the README
+
 ## [0.13.4] — 2027-01-02
 
 ### Changed

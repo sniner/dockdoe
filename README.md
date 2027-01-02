@@ -71,6 +71,31 @@ directory holding your compose projects at the **same** path inside the
 container (read-only), e.g. `-v /opt/stacks:/opt/stacks:ro`. Without it the
 compose tab just reports that the file can't be read; everything else works.
 
+### On Unraid
+
+[`dockdoe.xml`](examples/unraid/dockdoe.xml) is a template for the container. In
+a terminal on the server:
+
+```sh
+curl -o /boot/config/plugins/dockerMan/templates-user/my-dockdoe.xml \
+  https://raw.githubusercontent.com/sniner/dockdoe/main/examples/unraid/dockdoe.xml
+```
+
+Then open the Docker page, click "Add Container", choose `dockdoe` in the list
+"Template" and enter a password. If your server has no pool named `cache`, change
+the path for the data to one of your pools.
+
+For the following, use "Add another Path, Port, Variable, Label or Device":
+
+- **Showing this server in another DockDoe**
+  ([federation](#federation-one-dockdoe-per-host-recommended)): a variable
+  `DOCKDOE_API_TOKEN` with the token.
+- **[Notifications](#notifications)**: a variable `DOCKDOE_APPRISE_URL`. If a
+  backup stops containers every night, also set `DOCKDOE_NOTIFY_DELAY` to more
+  seconds than that takes, or each of them is reported.
+
+Do not leave these variables empty; remove them if you do not need them.
+
 ## Configuration
 
 Run `dockdoe --help` for the full list. Every option is a command-line flag and

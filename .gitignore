@@ -5,3 +5,4 @@
 *.sqlite-journal
 
 *.png
+!/examples/unraid/dockdoe.png

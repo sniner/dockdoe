@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<!-- Template for Unraid, see "On Unraid" in README.md. Copy it to
+     /boot/config/plugins/dockerMan/templates-user/my-dockdoe.xml
+
+     Unraid sets the variable of an empty field to an empty value. DockDoe does
+     not start with an empty DOCKDOE_API_TOKEN, and with an empty
+     DOCKDOE_APPRISE_URL it tries to send notifications to nowhere. So these two
+     are not in here; add them by hand where they are needed. -->
+<Container version="2">
+  <Name>dockdoe</Name>
+  <Repository>ghcr.io/sniner/dockdoe:latest</Repository>
+  <Registry>https://github.com/sniner/dockdoe/pkgs/container/dockdoe</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/sniner/dockdoe/issues</Support>
+  <Project>https://github.com/sniner/dockdoe</Project>
+  <Overview>Shows the CPU, memory, network and disk usage of your containers, live and over the last weeks, with their logs and a terminal. Containers and stacks can be started, stopped and restarted. DockDoe uses the Docker socket, which gives it full control of Docker on this server, so choose a good password.</Overview>
+  <Category>Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:8080]</WebUI>
+  <Icon>https://raw.githubusercontent.com/sniner/dockdoe/main/examples/unraid/dockdoe.png</Icon>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <Config Name="Port" Target="8080" Default="8080" Mode="tcp" Description="Web UI" Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Needed to read and control the containers" Type="Path" Display="always" Required="true" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/cache/appdata/dockdoe" Mode="rw" Description="The database with the history. Use the path of a pool and not /mnt/user, because it is an SQLite database" Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/dockdoe</Config>
+  <Config Name="Username" Target="DOCKDOE_AUTH_USER" Default="admin" Mode="" Description="For the login to the web UI" Type="Variable" Display="always" Required="true" Mask="false">admin</Config>
+  <Config Name="Password" Target="DOCKDOE_AUTH_PASSWORD" Default="" Mode="" Description="For the login to the web UI" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Address for port links" Target="DOCKDOE_PORT_HOST" Default="" Mode="" Description="The links to the ports of your containers go to this address. Only needed if you open DockDoe through a reverse proxy: enter the address of this server" Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Allowed host names" Target="DOCKDOE_ALLOWED_HOSTS" Default="" Mode="" Description="If set, DockDoe can only be opened under these names and addresses, separated by commas, such as tower.local,192.168.1.50" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>
