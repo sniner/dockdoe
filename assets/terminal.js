@@ -2,7 +2,7 @@
 // WebSocket. Deliberately lazy — it connects only when the user clicks Connect,
 // since a shell is a real process we don't want to spawn on every page view.
 //
-// Wire protocol (mirrors the server in web.rs): terminal input is sent as
+// Wire protocol (mirrors the server in web/terminal.rs): terminal input is sent as
 // binary frames (stdin), a resize is sent as a text frame {cols, rows}, and
 // engine output arrives as binary frames written straight to the terminal.
 (function () {
