@@ -14,6 +14,9 @@ All notable, user-facing changes to DockDoe. The format is based on
 - **Stack actions on a read-only host**: when the socket proxy denies an action on a stack, the
   buttons are now disabled at once, as they already were for single containers. "Start all" used to
   keep trying for two minutes
+- **Startup with an unresponsive host**: DockDoe opens its web UI right away. A host that did not
+  answer used to hold it back for up to two minutes. The CPU bars of a host that was down at
+  startup are now scaled correctly once it is back
 
 ## [0.13.3] — 2027-01-02
 

@@ -644,6 +644,8 @@ pub struct DockerClient {
     prev_io: HashMap<String, PrevIo>,
     /// Stop requests seen on this host.
     stops: Stops,
+    /// The host's logical CPU count, once known.
+    cpu_count: Option<usize>,
 }
 
 impl DockerClient {
@@ -655,6 +657,7 @@ impl DockerClient {
             stops,
             prev_cpu: HashMap::new(),
             prev_io: HashMap::new(),
+            cpu_count: None,
         })
     }
 
@@ -666,16 +669,27 @@ impl DockerClient {
     /// The host's logical CPU count from `docker info` (`NCPU`), used to scale
     /// the container CPU bars (a full bar is the whole host). Falls back to the
     /// process' available parallelism when the daemon doesn't report it (e.g. a
-    /// socket proxy that blocks `/info`).
-    pub async fn cpu_count(&self) -> usize {
+    /// socket proxy that blocks `/info`). After any other error the next call
+    /// asks again.
+    pub async fn cpu_count(&mut self) -> usize {
+        if let Some(known) = self.cpu_count {
+            return known;
+        }
         match self.docker.info().await {
-            Ok(info) => info
-                .ncpu
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|n| *n > 0)
-                .unwrap_or_else(local_cpu_count),
+            Ok(info) => {
+                let reported = info.ncpu.and_then(|n| usize::try_from(n).ok());
+                let count = reported.filter(|n| *n > 0).unwrap_or_else(local_cpu_count);
+                *self.cpu_count.insert(count)
+            }
+            Err(BollardError::DockerResponseServerError {
+                status_code: 400..=499,
+                message,
+            }) => {
+                warn!(err = %message, "docker info was denied; using the local CPU count for bar scaling");
+                *self.cpu_count.insert(local_cpu_count())
+            }
             Err(err) => {
-                warn!(%err, "docker info failed; using local CPU count for bar scaling");
+                debug!(%err, "docker info failed; using the local CPU count for now");
                 local_cpu_count()
             }
         }
@@ -1277,7 +1291,56 @@ pub fn is_forbidden(err: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Json;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
     use bollard::models::ContainerCpuUsage;
+
+    use crate::store::Store;
+
+    /// Ask a daemon three times for its CPU count. It answers the first `/info`
+    /// with `first` and the others with 1,000 CPUs. Returns the counts and how
+    /// many requests the daemon got.
+    async fn cpu_counts(first: StatusCode) -> ([usize; 3], usize) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let info = move || async move {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 && first != StatusCode::OK {
+                return (first, Json(serde_json::json!({"message": "no"}))).into_response();
+            }
+            Json(serde_json::json!({"NCPU": 1_000})).into_response()
+        };
+        let app = axum::Router::new().route("/info", axum::routing::get(info));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let cfg: HostConfig =
+            toml::from_str(&format!("name = \"h\"\ndocker = \"tcp://{addr}\"")).unwrap();
+        let stops = Stops::load("h".into(), Store::open_in_memory().unwrap()).unwrap();
+        let mut client = DockerClient::connect_from(&cfg, stops).unwrap();
+        let counts = [
+            client.cpu_count().await,
+            client.cpu_count().await,
+            client.cpu_count().await,
+        ];
+        (counts, asked.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn the_cpu_count_is_asked_for_until_it_is_known() {
+        let local = local_cpu_count();
+        let (counts, asked) = cpu_counts(StatusCode::OK).await;
+        assert_eq!((counts, asked), ([1_000; 3], 1));
+        // A daemon in trouble may answer later.
+        let (counts, asked) = cpu_counts(StatusCode::INTERNAL_SERVER_ERROR).await;
+        assert_eq!((counts, asked), ([local, 1_000, 1_000], 2));
+        // A proxy that denies the call will keep doing so.
+        let (counts, asked) = cpu_counts(StatusCode::FORBIDDEN).await;
+        assert_eq!((counts, asked), ([local; 3], 1));
+    }
 
     #[test]
     fn cpu_percent_matches_the_docker_stats_formula() {

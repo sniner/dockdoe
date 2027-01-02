@@ -45,7 +45,6 @@ pub struct Config {
 pub async fn run(
     host: String,
     mut docker: DockerClient,
-    cpu_count: usize,
     store: Store,
     config: Config,
     shared: SharedDashboard,
@@ -109,7 +108,7 @@ pub async fn run(
 
         let dashboard = Dashboard {
             generated_at_unix_ms: ts_ms,
-            cpu_count,
+            cpu_count: docker.cpu_count().await,
             containers,
         };
         // Publish the latest snapshot; the web layer (page render and live SSE)

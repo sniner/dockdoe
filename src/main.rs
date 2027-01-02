@@ -215,9 +215,6 @@ async fn main() -> Result<()> {
         let docker_handle = DockerHandle::connect_from(host_cfg)
             .with_context(|| format!("connecting to host {name:?}"))?;
         tokio::spawn(stops::listen(docker_handle.clone(), stops));
-        // CPU count scales the container CPU bars (a full bar is the whole host);
-        // from the daemon's `info` (NCPU), falling back to local parallelism.
-        let cpu_count = docker.cpu_count().await;
         let shared = Arc::new(RwLock::new(None));
 
         let collector_config = collector_config(&cfg, host_cfg);
@@ -234,7 +231,6 @@ async fn main() -> Result<()> {
         tokio::spawn(collector::run(
             name.clone(),
             docker,
-            cpu_count,
             store.clone(),
             collector_config,
             Arc::clone(&shared),
