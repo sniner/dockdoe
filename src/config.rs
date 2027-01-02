@@ -9,6 +9,7 @@
 //! host so existing deployments keep working unchanged.
 
 use std::collections::HashSet;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -127,7 +128,7 @@ pub struct HostConfig {
     /// back to the slower [`REMOTE_DEFAULT_INTERVAL_SECS`] — polling a socket
     /// proxy over the network is far costlier than reading the local socket.
     #[serde(default)]
-    pub interval_secs: Option<u64>,
+    pub interval_secs: Option<NonZeroU64>,
 
     /// Path to a private CA certificate (PEM) to trust for an `https` endpoint.
     // Consumed by the per-host TLS connection layer (M3); parsed already so the
@@ -147,14 +148,14 @@ pub struct HostConfig {
 /// own `interval_secs`. Remote endpoints are reached over a (HTTP/S) socket
 /// proxy, where the 3-second local cadence is needlessly chatty; 10 s eases the
 /// load while still leaving ~6 samples per 60-second trend bucket.
-const REMOTE_DEFAULT_INTERVAL_SECS: u64 = 10;
+const REMOTE_DEFAULT_INTERVAL_SECS: NonZeroU64 = NonZeroU64::new(10).unwrap();
 
 impl HostConfig {
     /// The effective sampling interval for this host, in seconds. An explicit
     /// per-host `interval_secs` always wins. Otherwise a local endpoint
     /// (`unix`/`npipe`) inherits `global_default`, while a remote one falls back
     /// to the slower [`REMOTE_DEFAULT_INTERVAL_SECS`].
-    pub fn effective_interval_secs(&self, global_default: u64) -> u64 {
+    pub fn effective_interval_secs(&self, global_default: NonZeroU64) -> NonZeroU64 {
         self.interval_secs.unwrap_or_else(|| {
             if self.is_local_endpoint() {
                 global_default
@@ -195,7 +196,7 @@ impl HostConfig {
 pub struct AppConfig {
     pub bind: String,
     pub db_path: PathBuf,
-    pub interval_secs: u64,
+    pub interval_secs: NonZeroU64,
     pub raw_retention_secs: u64,
     pub trend_bucket_secs: u64,
     pub trend_retention_secs: u64,
@@ -219,7 +220,7 @@ pub struct AppConfig {
 struct FileConfig {
     bind: Option<String>,
     db_path: Option<PathBuf>,
-    interval_secs: Option<u64>,
+    interval_secs: Option<NonZeroU64>,
     raw_retention_secs: Option<u64>,
     trend_bucket_secs: Option<u64>,
     trend_retention_secs: Option<u64>,
@@ -383,14 +384,6 @@ fn validate_hosts(hosts: &[HostConfig]) -> Result<()> {
                 h.name
             );
         }
-        // Zero would panic in `tokio::time::interval` inside the collector,
-        // mirroring the clap range guard on the global `--interval-secs`.
-        if h.interval_secs == Some(0) {
-            bail!(
-                "host {:?} has interval_secs = 0; it must be at least 1",
-                h.name
-            );
-        }
     }
     Ok(())
 }
@@ -447,8 +440,12 @@ mod tests {
         assert_eq!(file.host[1].docker.as_deref(), Some("https://nas.lan:2375"));
         assert!(file.host[1].tls_insecure);
         // The per-host interval is parsed; an omitted one stays None.
-        assert_eq!(file.host[1].interval_secs, Some(15));
+        assert_eq!(file.host[1].interval_secs, Some(secs(15)));
         assert_eq!(file.host[0].interval_secs, None);
+    }
+
+    fn secs(n: u64) -> NonZeroU64 {
+        NonZeroU64::new(n).expect("non-zero")
     }
 
     fn host_with(docker: &str, interval_secs: Option<u64>) -> HostConfig {
@@ -459,7 +456,7 @@ mod tests {
             token: None,
             node_host: None,
             public_host: None,
-            interval_secs,
+            interval_secs: interval_secs.map(secs),
             tls_ca: None,
             tls_insecure: false,
         }
@@ -477,27 +474,36 @@ mod tests {
     fn per_host_interval_resolution() {
         // An explicit per-host interval always wins, local or remote.
         assert_eq!(
-            host_with("unix:///x", Some(5)).effective_interval_secs(3),
-            5
+            host_with("unix:///x", Some(5)).effective_interval_secs(secs(3)),
+            secs(5)
         );
         assert_eq!(
-            host_with("tcp://h:2375", Some(2)).effective_interval_secs(3),
-            2
+            host_with("tcp://h:2375", Some(2)).effective_interval_secs(secs(3)),
+            secs(2)
         );
         // A local endpoint without an override inherits the global default.
-        assert_eq!(host_with("unix:///x", None).effective_interval_secs(3), 3);
+        assert_eq!(
+            host_with("unix:///x", None).effective_interval_secs(secs(3)),
+            secs(3)
+        );
         // Remote endpoints fall back to the slower remote default.
         for remote in ["tcp://h:2375", "http://h:2375", "https://h:2376"] {
             assert_eq!(
-                host_with(remote, None).effective_interval_secs(3),
+                host_with(remote, None).effective_interval_secs(secs(3)),
                 REMOTE_DEFAULT_INTERVAL_SECS
             );
         }
     }
 
     #[test]
-    fn zero_per_host_interval_is_rejected() {
-        assert!(validate_hosts(&[host_with("unix:///x", Some(0))]).is_err());
+    fn a_zero_interval_in_the_file_is_rejected() {
+        let host = "[[host]]\nname = \"h\"\ndocker = \"unix:///x\"\n";
+        for file in [
+            format!("interval_secs = 0\n{host}"),
+            format!("{host}interval_secs = 0\n"),
+        ] {
+            assert!(toml::from_str::<FileConfig>(&file).is_err(), "{file}");
+        }
     }
 
     #[test]
@@ -508,7 +514,7 @@ mod tests {
         assert!(node.is_node());
         assert_eq!(node.endpoint_url(), "https://dockdoe1.example:8080");
         assert_eq!(
-            node.effective_interval_secs(3),
+            node.effective_interval_secs(secs(3)),
             REMOTE_DEFAULT_INTERVAL_SECS
         );
         assert!(validate_hosts(&[node]).is_ok());

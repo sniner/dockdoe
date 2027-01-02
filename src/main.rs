@@ -20,6 +20,7 @@ mod trend;
 mod web;
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -27,6 +28,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use clap::builder::RangedU64ValueParser;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -58,11 +60,12 @@ struct Cli {
     db_path: PathBuf,
 
     /// Seconds between metric samples.
-    // Zero would panic in `tokio::time::interval` — inside the spawned
-    // collector task, killing it silently while the web UI keeps running.
-    #[arg(long, env = "DOCKDOE_INTERVAL_SECS", default_value_t = 3,
-          value_parser = clap::value_parser!(u64).range(1..))]
-    interval_secs: u64,
+    // Zero would panic in `tokio::time::interval`, inside the spawned collector
+    // task, and end it silently while the web UI keeps running.
+    #[arg(long, env = "DOCKDOE_INTERVAL_SECS",
+          default_value_t = NonZeroU64::new(3).unwrap(),
+          value_parser = RangedU64ValueParser::<NonZeroU64>::new().range(1..))]
+    interval_secs: NonZeroU64,
 
     /// How long raw samples are kept, in seconds ("point A").
     #[arg(long, env = "DOCKDOE_RAW_RETENTION_SECS", default_value_t = 3600)]
@@ -293,7 +296,7 @@ async fn main() -> Result<()> {
 /// network is costly); retention and trend settings are global.
 fn collector_config(cfg: &config::AppConfig, host_cfg: &config::HostConfig) -> Config {
     Config {
-        interval: Duration::from_secs(host_cfg.effective_interval_secs(cfg.interval_secs)),
+        interval: Duration::from_secs(host_cfg.effective_interval_secs(cfg.interval_secs).get()),
         raw_retention: Duration::from_secs(cfg.raw_retention_secs),
         trend_bucket_secs: cfg.trend_bucket_secs,
         trend_retention: Duration::from_secs(cfg.trend_retention_secs),
@@ -317,7 +320,7 @@ fn spawn_federated_host(
         name.clone(),
         client.clone(),
         host_cfg.node_host.clone(),
-        Duration::from_secs(host_cfg.effective_interval_secs(cfg.interval_secs)),
+        Duration::from_secs(host_cfg.effective_interval_secs(cfg.interval_secs).get()),
         Arc::clone(&shared),
         Arc::clone(&read_only),
     ));

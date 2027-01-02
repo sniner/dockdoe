@@ -11,6 +11,8 @@ All notable, user-facing changes to DockDoe. The format is based on
   container was created or started
 - **Spikes after an outage**: when a Docker host did not answer for a while, DockDoe took all
   missed samples at once afterwards, which distorted CPU, network and disk values in the charts
+- **`interval_secs = 0`** in `config.toml` is now rejected at startup. DockDoe used to start and
+  then never showed any data
 
 ## [0.13.2] — 2027-01-01
 
