@@ -289,8 +289,8 @@ Logging in sets a session cookie, so the credentials are sent only once (not on
 every request like HTTP Basic Auth), and you can log out again from the header.
 The cookie is a signed token — nothing is stored server-side — valid for 30 days,
 and it survives restarts and upgrades, so you stay logged in. The signature uses
-a random secret generated once and kept in the database; delete the database (or
-its `meta` row) to invalidate all sessions.
+a random secret generated once and kept in the database, and covers the
+credentials: changing the username or the password ends all sessions.
 
 Behind a TLS-terminating reverse proxy, also set `--cookie-secure` /
 `DOCKDOE_COOKIE_SECURE=true` so the cookie is only ever sent over HTTPS. Leave it

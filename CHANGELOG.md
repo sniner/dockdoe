@@ -5,6 +5,12 @@ All notable, user-facing changes to DockDoe. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Sessions end when the credentials change**: after a change of the username or the password,
+  everybody has to log in again. An old session used to stay valid for up to 30 days. This update
+  ends all sessions once
+
 ### Fixed
 
 - **Starting a stack**: if one container did not start, containers that run once and end, such as a

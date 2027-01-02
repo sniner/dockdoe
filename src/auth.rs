@@ -3,8 +3,8 @@
 //! When `DOCKDOE_AUTH_USER` and `DOCKDOE_AUTH_PASSWORD` are both set, the web UI
 //! requires a login. There is no user database: one credential pair lives in the
 //! environment. A successful login sets a signed, stateless session cookie —
-//! `<expiry>.<HMAC-SHA256(secret, expiry)>` — that the middleware verifies on
-//! every request, so credentials never travel again after login.
+//! `<expiry>.<HMAC-SHA256(secret, expiry + credentials)>` — that the middleware
+//! verifies on every request, so credentials never travel again after login.
 //!
 //! The signing secret is 32 random bytes persisted in the store (see
 //! [`crate::store::Store::session_secret`]), so sessions survive restarts —
@@ -99,16 +99,25 @@ impl Auth {
         let Ok(sig_bytes) = decode_hex(sig) else {
             return false;
         };
-        let mut mac = self.hmac();
-        mac.update(expiry_str.as_bytes());
-        mac.verify_slice(&sig_bytes).is_ok()
+        self.session_mac(expiry_str)
+            .verify_slice(&sig_bytes)
+            .is_ok()
     }
 
     fn sign(&self, expiry: u64) -> String {
-        let mut mac = self.hmac();
         let expiry_str = expiry.to_string();
-        mac.update(expiry_str.as_bytes());
-        format!("{expiry_str}.{}", encode_hex(&mac.finalize().into_bytes()))
+        let sig = self.session_mac(&expiry_str).finalize().into_bytes();
+        format!("{expiry_str}.{}", encode_hex(&sig))
+    }
+
+    /// The MAC of a session token. It covers the credentials, so that changing
+    /// them ends every session: whoever knew the old password is locked out.
+    fn session_mac(&self, expiry: &str) -> HmacSha256 {
+        let mut mac = self.hmac();
+        mac.update(expiry.as_bytes());
+        mac.update(&[0]);
+        feed_credentials(&mut mac, &self.user, &self.password);
+        mac
     }
 
     fn cookie(&self, token: &str, max_age: u64) -> String {
@@ -258,6 +267,17 @@ mod tests {
         // A different secret can't validate our token.
         let other = Auth::new("admin".into(), "s3cret".into(), vec![9, 9, 9], false);
         assert!(!other.token_valid(&token, now));
+    }
+
+    #[test]
+    fn a_session_ends_when_the_credentials_change() {
+        let with = |user: &str, password: &str| {
+            Auth::new(user.into(), password.into(), vec![1, 2, 3], false)
+        };
+        let token = with("admin", "old").sign(1_000);
+        assert!(with("admin", "old").token_valid(&token, 0));
+        assert!(!with("admin", "new").token_valid(&token, 0));
+        assert!(!with("root", "old").token_valid(&token, 0));
     }
 
     #[test]
