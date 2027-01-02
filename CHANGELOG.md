@@ -3,6 +3,13 @@
 All notable, user-facing changes to DockDoe. The format is based on
 [Keep a Changelog](https://keepachangelog.com).
 
+## [Unreleased]
+
+### Fixed
+
+- **Starting a stack**: if one container did not start, containers that run once and end, such as a
+  database migration, were started again and again for up to two minutes
+
 ## [0.13.3] — 2027-01-02
 
 ### Breaking changes

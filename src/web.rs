@@ -2678,12 +2678,31 @@ mod tests {
 
     use crate::config::{HostConfig, ScaleMode};
 
-    /// A Docker daemon with the containers `a` and `b` of the stack `shop`, both
-    /// running. It records the start and stop calls and takes a moment to stop
-    /// a container.
-    #[derive(Clone, Default)]
+    /// A Docker daemon with the containers `a` and `b` of the stack `shop`. It
+    /// records the start and stop calls and takes a moment to stop a container.
+    #[derive(Clone)]
     struct FakeDaemon {
         calls: Arc<Mutex<Vec<String>>>,
+        /// Container id to whether the last successful call started it.
+        started: Arc<Mutex<HashMap<String, bool>>>,
+        /// Whether the containers are running at first.
+        running: bool,
+        /// A container that ends as soon as it was started.
+        one_shot: Option<&'static str>,
+        /// The answer to a call, given how often it was made before.
+        answer: fn(&str, usize) -> StatusCode,
+    }
+
+    impl Default for FakeDaemon {
+        fn default() -> Self {
+            Self {
+                calls: Arc::default(),
+                started: Arc::default(),
+                running: true,
+                one_shot: None,
+                answer: |_, _| StatusCode::NO_CONTENT,
+            }
+        }
     }
 
     impl FakeDaemon {
@@ -2710,11 +2729,20 @@ mod tests {
                 let message = json!({"message": format!("No such container: {id}")});
                 return (StatusCode::NOT_FOUND, Json(message)).into_response();
             }
-            daemon.calls.lock().unwrap().push(format!("{action} {id}"));
+            let call = format!("{action} {id}");
+            let before = daemon.calls().iter().filter(|c| **c == call).count();
+            let status = (daemon.answer)(&call, before);
+            daemon.calls.lock().unwrap().push(call);
             if action == "stop" {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            StatusCode::NO_CONTENT.into_response()
+            if status.is_success() {
+                let mut started = daemon.started.lock().unwrap();
+                started.insert(id, action == "start");
+                return status.into_response();
+            }
+            let message = json!({"message": format!("cannot {action} {id}")});
+            (status, Json(message)).into_response()
         }
 
         /// Start the daemon and a DockDoe that monitors it as host `local`.
@@ -2729,9 +2757,9 @@ mod tests {
                 Json(json!([container("a"), container("b")]))
             };
             let inspect = |State(daemon): State<Self>, Path(id): Path<String>| async move {
-                let mut log = daemon.calls();
-                log.retain(|call| call.ends_with(&id));
-                let running = log.last().is_none_or(|call| !call.starts_with("stop"));
+                let started = daemon.started.lock().unwrap().get(&id).copied();
+                let running =
+                    started.unwrap_or(daemon.running) && daemon.one_shot != Some(id.as_str());
                 Json(json!({"Id": id, "State": {"Running": running}}))
             };
             let daemon = Router::new()
@@ -2789,6 +2817,29 @@ mod tests {
         }
         daemon.called(4).await;
         assert_eq!(daemon.calls(), ["stop b", "stop a", "start a", "start b"]);
+    }
+
+    #[tokio::test]
+    async fn a_container_that_was_started_is_not_started_again() {
+        // `a` runs once and ends, as a migration does. `b` needs a second try.
+        let daemon = FakeDaemon {
+            running: false,
+            one_shot: Some("a"),
+            answer: |call, before| match (call, before) {
+                ("start b", 0) => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::NO_CONTENT,
+            },
+            ..FakeDaemon::default()
+        };
+        let addr = daemon.with_dockdoe().await;
+        let response = reqwest::Client::new()
+            .post(format!("http://{addr}/host/local/api/stack/shop/start"))
+            .header("HX-Request", "true")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(daemon.calls(), ["start a", "start b", "start b"]);
     }
 
     #[tokio::test]

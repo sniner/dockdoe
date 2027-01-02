@@ -355,14 +355,14 @@ impl DockerHandle {
             .map(|m| (m.service.as_str(), m.id.as_str()))
             .collect();
         let deadline = Instant::now() + STACK_START_TIMEOUT;
+        // A container that runs once and ends (a migration, say) is not running
+        // in the next pass either, and must not be started a second time.
+        let mut started: HashSet<&str> = HashSet::new();
 
         loop {
             let mut failed = 0;
-            let mut progressed = false;
             for m in &ordered {
-                // `start_container` returns once the container is running, so a
-                // member that's already running needs no action.
-                if self.is_running(&m.id).await {
+                if started.contains(m.id.as_str()) || self.is_running(&m.id).await {
                     continue;
                 }
                 for dep in &m.deps {
@@ -377,7 +377,9 @@ impl DockerHandle {
                     }
                 }
                 match self.apply(&m.id, Action::Start).await {
-                    Ok(()) => progressed = true,
+                    Ok(()) => {
+                        started.insert(&m.id);
+                    }
                     Err(err) => {
                         debug!(id = %m.id, service = %m.service, err = %format!("{err:#}"), "start attempt failed; will retry");
                         failed += 1;
@@ -395,11 +397,7 @@ impl DockerHandle {
                 );
                 return StackOutcome { total, failed };
             }
-            // Nothing progressed this round (likely waiting on something outside
-            // the stack) — back off before retrying so we don't spin.
-            if !progressed {
-                tokio::time::sleep(DEP_POLL).await;
-            }
+            tokio::time::sleep(DEP_POLL).await;
         }
     }
 
@@ -498,7 +496,8 @@ impl DockerHandle {
 const DEP_WAIT: Duration = Duration::from_secs(120);
 /// How often to poll a dependency's state while waiting.
 const DEP_POLL: Duration = Duration::from_secs(1);
-/// Overall budget for getting every member of a stack running before giving up.
+/// How long to retry members that do not start. Checked between passes, so
+/// waiting for dependencies ([`DEP_WAIT`] each) comes on top.
 #[allow(clippy::duration_suboptimal_units)]
 const STACK_START_TIMEOUT: Duration = Duration::from_secs(120);
 
