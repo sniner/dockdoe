@@ -15,6 +15,12 @@ All notable, user-facing changes to DockDoe. The format is based on
   then never showed any data
 - **Empty login credentials**: an empty user name or password, for example from an unset variable
   in a compose file, is now rejected at startup. DockDoe used to accept a login with empty fields
+- **Interrupted actions**: stopping or restarting a stack broke off half way when the page was left
+  or reloaded before it was done, and could leave the stack stopped. An action now runs to its end
+  without the page
+- **Actions on federated hosts**: the hub reported "node unreachable" when an action took longer than
+  10 seconds, and the node broke the action off. The hub now waits up to 5 minutes. Update the nodes
+  as well, so that they complete an action even if the connection to the hub is lost
 
 ## [0.13.2] — 2027-01-01
 

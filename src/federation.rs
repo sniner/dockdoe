@@ -64,6 +64,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 #[allow(clippy::duration_suboptimal_units)]
 const PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Per-request timeout override for lifecycle actions. The node answers when the
+/// action is complete: Docker gives each container 10 seconds to stop before it
+/// kills it, and a stack start waits up to two minutes for its dependencies.
+const ACTION_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// Per-request timeout override for the snapshot event stream — long-lived by
 /// design, so the client-wide [`REQUEST_TIMEOUT`] must not apply. One day, not
 /// infinity: a periodic clean reconnect costs nothing (snapshots are deduped
@@ -266,6 +271,7 @@ impl NodeClient {
         let resp = self
             .http
             .post(&url)
+            .timeout(ACTION_TIMEOUT)
             .send()
             .await
             .with_context(|| format!("posting {api_path} to node {}", self.base))?;
@@ -627,6 +633,38 @@ mod tests {
         // Unknown fields are ignored, remainder stays buffered.
         assert!(p.push(b"id: 7\nretry: 100\ndata: tail").is_empty());
         assert_eq!(p.push(b"\n\n"), vec![("message".into(), "tail".into())]);
+    }
+
+    #[tokio::test]
+    async fn an_action_gets_more_time_than_a_snapshot() {
+        let received = Arc::new(tokio::sync::Notify::new());
+        let notify = Arc::clone(&received);
+        let restart = || async move {
+            notify.notify_one();
+            tokio::time::sleep(REQUEST_TIMEOUT * 6).await;
+            // The answer travels over a real socket, so it needs the real clock.
+            tokio::time::resume();
+            "done"
+        };
+        let app = axum::Router::new().route(
+            "/host/local/api/stack/shop/restart",
+            axum::routing::post(restart),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let cfg: HostConfig =
+            toml::from_str(&format!("name = \"n\"\ndockdoe = \"http://{addr}\"")).unwrap();
+        let client = NodeClient::from_config(&cfg).unwrap();
+        client.node_host.set("local".into()).unwrap();
+        let action =
+            tokio::spawn(async move { client.forward_action("/api/stack/shop/restart").await });
+        received.notified().await;
+        tokio::time::pause();
+        let (status, body) = action.await.unwrap().expect("the node's answer");
+        assert!(status.is_success());
+        assert_eq!(body, "done");
     }
 
     #[test]

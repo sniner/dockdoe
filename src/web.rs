@@ -185,11 +185,15 @@ pub fn router(state: AppState) -> Router {
         .route("/host/{host}/api/events", get(api_events))
         .route(
             "/host/{host}/api/container/{id}/{action}",
-            axum::routing::post(container_action).layer(middleware::from_fn(require_htmx)),
+            axum::routing::post(container_action)
+                .layer(middleware::from_fn(finish_without_client))
+                .layer(middleware::from_fn(require_htmx)),
         )
         .route(
             "/host/{host}/api/stack/{name}/{action}",
-            axum::routing::post(stack_action).layer(middleware::from_fn(require_htmx)),
+            axum::routing::post(stack_action)
+                .layer(middleware::from_fn(finish_without_client))
+                .layer(middleware::from_fn(require_htmx)),
         )
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", axum::routing::post(logout))
@@ -290,6 +294,19 @@ fn is_htmx_request(headers: &HeaderMap) -> bool {
     headers
         .get("hx-request")
         .is_some_and(|v| v.as_bytes() == b"true")
+}
+
+/// Run the handler in a task of its own. hyper drops a handler as soon as its
+/// client disconnects, and a stack restart would then end between two containers,
+/// with the stack left stopped.
+async fn finish_without_client(req: Request, next: Next) -> Response {
+    match tokio::spawn(next.run(req)).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            tracing::error!(%err, "action handler panicked");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
+        }
+    }
 }
 
 /// Host-header allowlist, a guard against DNS rebinding (where the attacker's
@@ -2605,6 +2622,123 @@ fn duration_ms(d: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Mutex;
+
+    use axum::extract::Path;
+    use axum::routing::post;
+    use serde_json::json;
+
+    use crate::config::{HostConfig, ScaleMode};
+
+    /// A Docker daemon with the containers `a` and `b` of the stack `shop`, both
+    /// running. It records the start and stop calls and takes a moment to stop
+    /// a container.
+    #[derive(Clone, Default)]
+    struct FakeDaemon {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FakeDaemon {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// Wait until the daemon has received `n` calls.
+        async fn called(&self, n: usize) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while self.calls().len() < n {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("expected {n} calls, got {:?}", self.calls()));
+        }
+
+        async fn action(
+            State(daemon): State<Self>,
+            Path((id, action)): Path<(String, String)>,
+        ) -> StatusCode {
+            daemon.calls.lock().unwrap().push(format!("{action} {id}"));
+            if action == "stop" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            StatusCode::NO_CONTENT
+        }
+
+        /// Start the daemon and a DockDoe that monitors it as host `local`.
+        /// Returns DockDoe's address.
+        async fn with_dockdoe(&self) -> String {
+            let list = || async {
+                let container = |id: &str| {
+                    json!({"Id": id, "Names": [format!("/{id}")], "State": "running",
+                           "Labels": {"com.docker.compose.project": "shop",
+                                      "com.docker.compose.service": id}})
+                };
+                Json(json!([container("a"), container("b")]))
+            };
+            let inspect = |State(daemon): State<Self>, Path(id): Path<String>| async move {
+                let mut log = daemon.calls();
+                log.retain(|call| call.ends_with(&id));
+                let running = log.last().is_none_or(|call| !call.starts_with("stop"));
+                Json(json!({"Id": id, "State": {"Running": running}}))
+            };
+            let daemon = Router::new()
+                .route("/containers/json", get(list))
+                .route("/containers/{id}/json", get(inspect))
+                .route("/containers/{id}/{action}", post(Self::action))
+                .with_state(self.clone());
+            let addr = serve(daemon).await;
+            let cfg: HostConfig =
+                toml::from_str(&format!("name = \"local\"\ndocker = \"tcp://{addr}\"")).unwrap();
+            let runtime = HostRuntime {
+                shared: SharedDashboard::default(),
+                source: HostSource::Docker(DockerHandle::connect_from(&cfg).unwrap()),
+                links: PortLinks::Off,
+                read_only: Arc::default(),
+            };
+            serve(router(AppState {
+                hosts: Arc::new(HashMap::from([(cfg.name.clone(), runtime)])),
+                host_order: Arc::from([cfg.name]),
+                store: Store::open_in_memory().unwrap(),
+                seed_window: Duration::ZERO,
+                allowed_hosts: Arc::from([]),
+                auth: None,
+                api_token: None,
+                overview: OverviewConfig {
+                    cpu_scale: ScaleMode::Log,
+                    mem_scale: ScaleMode::Log,
+                    mem_cap: 1 << 36,
+                },
+            }))
+            .await
+        }
+    }
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_stack_restart_is_completed_after_the_client_left() {
+        let daemon = FakeDaemon::default();
+        let addr = daemon.with_dockdoe().await;
+        let request = reqwest::Client::new()
+            .post(format!("http://{addr}/host/local/api/stack/shop/restart"))
+            .header("HX-Request", "true")
+            .send();
+
+        // Dropping the request closes the connection while `b` is stopping.
+        tokio::select! {
+            _ = request => panic!("answered before the stack was restarted"),
+            () = daemon.called(1) => {}
+        }
+        daemon.called(4).await;
+        assert_eq!(daemon.calls(), ["stop b", "stop a", "start a", "start b"]);
+    }
 
     #[test]
     fn bearer_token_parses_only_the_bearer_scheme() {
