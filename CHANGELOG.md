@@ -23,6 +23,8 @@ All notable, user-facing changes to DockDoe. The format is based on
 - **Startup with an unresponsive host**: DockDoe opens its web UI right away. A host that did not
   answer used to hold it back for up to two minutes. The CPU bars of a host that was down at
   startup are now scaled correctly once it is back
+- **Crash while monitoring a host**: DockDoe now exits with an error, so that Docker's restart
+  policy starts it again. It used to keep running and to show the last values of that host forever
 
 ## [0.13.3] — 2027-01-02
 

@@ -21,6 +21,7 @@ mod web;
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -29,6 +30,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use clap::builder::RangedU64ValueParser;
+use futures_util::FutureExt;
+use tokio::task::JoinSet;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -193,62 +196,17 @@ async fn main() -> Result<()> {
     // per-host runtime the web layer serves.
     let mut hosts = HashMap::with_capacity(cfg.hosts.len());
     let mut host_order = Vec::with_capacity(cfg.hosts.len());
+    let mut tasks = JoinSet::new();
     for host_cfg in &cfg.hosts {
-        let name = host_cfg.name.clone();
-
-        // A federated node: its own DockDoe collects on the Docker host and
-        // keeps the history; the hub only polls snapshots into the same shared
-        // slot a local collector would fill. No store writes, no notifier —
-        // the node does both itself.
-        if host_cfg.is_node() {
-            let rt = spawn_federated_host(&cfg, host_cfg)
-                .with_context(|| format!("setting up federated host {name:?}"))?;
-            hosts.insert(name.clone(), rt);
-            host_order.push(name);
-            continue;
+        let name = &host_cfg.name;
+        let runtime = if host_cfg.is_node() {
+            spawn_federated_host(&cfg, host_cfg, &mut tasks)
+        } else {
+            spawn_docker_host(&cfg, host_cfg, &store, &mut tasks)
         }
-
-        let stops = Stops::load(name.clone(), store.clone())
-            .with_context(|| format!("loading recorded stops of host {name:?}"))?;
-        let docker = DockerClient::connect_from(host_cfg, stops.clone())
-            .with_context(|| format!("connecting to host {name:?}"))?;
-        let docker_handle = DockerHandle::connect_from(host_cfg)
-            .with_context(|| format!("connecting to host {name:?}"))?;
-        tokio::spawn(stops::listen(docker_handle.clone(), stops));
-        let shared = Arc::new(RwLock::new(None));
-
-        let collector_config = collector_config(&cfg, host_cfg);
-        // One notifier per host: its own state tracker, and the host's name
-        // stamped onto every alert it sends.
-        let notifier = cfg.apprise_url.as_ref().map(|url| {
-            Notifier::new(
-                name.clone(),
-                url.clone(),
-                Duration::from_secs(cfg.notify_delay_secs),
-            )
-        });
-
-        tokio::spawn(collector::run(
-            name.clone(),
-            docker,
-            store.clone(),
-            collector_config,
-            Arc::clone(&shared),
-            notifier,
-        ));
-
-        let links =
-            web::PortLinks::from_config(host_cfg.public_host.as_deref(), host_cfg.endpoint_url());
-        hosts.insert(
-            name.clone(),
-            web::HostRuntime {
-                shared,
-                source: web::HostSource::Docker(docker_handle),
-                links,
-                read_only: Arc::new(AtomicBool::new(false)),
-            },
-        );
-        host_order.push(name);
+        .with_context(|| format!("setting up host {name:?}"))?;
+        hosts.insert(name.clone(), runtime);
+        host_order.push(name.clone());
     }
     info!(hosts = ?host_order, "monitoring hosts");
 
@@ -282,8 +240,32 @@ async fn main() -> Result<()> {
         () = shutdown_signal() => {
             info!("shutdown signal received; exiting");
         }
+        // Going on would mean to show the last values of that host forever. With
+        // an exit the restart policy of the container takes over.
+        Some(ended) = tasks.join_next() => {
+            let what = ended.context("waiting for the background tasks")?;
+            anyhow::bail!(
+                "the {what} crashed, see the panic message above; start DockDoe again, \
+                 and report the message if this happens repeatedly"
+            );
+        }
     }
     Ok(())
+}
+
+/// Spawn a task that is meant to run as long as DockDoe does. When it ends, which
+/// takes a panic, `tasks` yields `what` it was.
+fn spawn_watched(
+    tasks: &mut JoinSet<String>,
+    what: String,
+    task: impl Future<Output = ()> + Send + 'static,
+) {
+    tasks.spawn(async move {
+        // The panic hook has already printed the message. The process exits, so
+        // nobody gets to see state the panic left behind.
+        let _ = AssertUnwindSafe(task).catch_unwind().await;
+        what
+    });
 }
 
 /// The collector settings for one host. The sampling interval is per host: an
@@ -300,26 +282,85 @@ fn collector_config(cfg: &config::AppConfig, host_cfg: &config::HostConfig) -> C
     }
 }
 
-/// Build the runtime for a federated host and spawn its poll loop. Only a
-/// broken *local* setup (bad token characters, unreadable tls_ca) is fatal —
-/// a node that's down is retried by the loop forever.
+/// Build the runtime for a host whose Docker daemon we talk to ourselves, and
+/// spawn its collector and event listener.
+fn spawn_docker_host(
+    cfg: &config::AppConfig,
+    host_cfg: &config::HostConfig,
+    store: &Store,
+    tasks: &mut JoinSet<String>,
+) -> Result<web::HostRuntime> {
+    let name = &host_cfg.name;
+    let stops = Stops::load(name.clone(), store.clone()).context("loading recorded stops")?;
+    let docker = DockerClient::connect_from(host_cfg, stops.clone())?;
+    let docker_handle = DockerHandle::connect_from(host_cfg)?;
+    spawn_watched(
+        tasks,
+        format!("event listener of host {name:?}"),
+        stops::listen(docker_handle.clone(), stops),
+    );
+
+    let shared = Arc::new(RwLock::new(None));
+    // One notifier per host: its own state tracker, and the host's name stamped
+    // onto every alert it sends.
+    let notifier = cfg.apprise_url.as_ref().map(|url| {
+        Notifier::new(
+            name.clone(),
+            url.clone(),
+            Duration::from_secs(cfg.notify_delay_secs),
+        )
+    });
+    spawn_watched(
+        tasks,
+        format!("collector of host {name:?}"),
+        collector::run(
+            name.clone(),
+            docker,
+            store.clone(),
+            collector_config(cfg, host_cfg),
+            Arc::clone(&shared),
+            notifier,
+        ),
+    );
+
+    Ok(web::HostRuntime {
+        shared,
+        source: web::HostSource::Docker(docker_handle),
+        links: web::PortLinks::from_config(
+            host_cfg.public_host.as_deref(),
+            host_cfg.endpoint_url(),
+        ),
+        read_only: Arc::new(AtomicBool::new(false)),
+    })
+}
+
+/// Build the runtime for a federated host and spawn its poll loop. The node
+/// collects on the Docker host, keeps the history and sends the notifications;
+/// the hub only takes over its snapshots, so neither store nor notifier is
+/// needed here. Only a broken *local* setup (bad token characters, unreadable
+/// tls_ca) is fatal; a node that is down is retried by the loop forever.
 fn spawn_federated_host(
     cfg: &config::AppConfig,
     host_cfg: &config::HostConfig,
+    tasks: &mut JoinSet<String>,
 ) -> Result<web::HostRuntime> {
     let name = &host_cfg.name;
     let client = federation::NodeClient::from_config(host_cfg)
         .with_context(|| format!("building the node client for host {name:?}"))?;
     let shared = Arc::new(RwLock::new(None));
     let read_only = Arc::new(AtomicBool::new(false));
-    tokio::spawn(federation::run(
-        name.clone(),
-        client.clone(),
-        host_cfg.node_host.clone(),
-        Duration::from_secs(host_cfg.effective_interval_secs(cfg.interval_secs).get()),
-        Arc::clone(&shared),
-        Arc::clone(&read_only),
-    ));
+    spawn_watched(
+        tasks,
+        format!("connection to node {name:?}"),
+        federation::run(
+            name.clone(),
+            client.clone(),
+            host_cfg.node_host.clone(),
+            Duration::from_secs(host_cfg.effective_interval_secs(cfg.interval_secs).get()),
+            Arc::clone(&shared),
+            Arc::clone(&read_only),
+        ),
+    );
     Ok(web::HostRuntime {
         shared,
         source: web::HostSource::Node(client),
@@ -392,6 +433,14 @@ fn init_tracing(filter: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_crashed_task_is_noticed() {
+        let mut tasks = JoinSet::new();
+        spawn_watched(&mut tasks, "healthy".into(), std::future::pending());
+        spawn_watched(&mut tasks, "broken".into(), async { panic!("on purpose") });
+        assert_eq!(tasks.join_next().await.unwrap().unwrap(), "broken");
+    }
 
     #[test]
     fn zero_interval_is_rejected_at_parse_time() {
