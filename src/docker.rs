@@ -249,22 +249,23 @@ impl DockerHandle {
     /// Start: dependencies first (topological order); a `service_healthy`
     /// dependency is waited on until its healthcheck reports healthy. Stop:
     /// reverse order. Restart: stop then start.
+    ///
+    /// A member that fails does not end the action, it is part of the outcome. A
+    /// 403 does end it, as an error: it comes from a socket proxy, which denies
+    /// the call for the other members as well (see [`is_forbidden`]).
     pub async fn stack_action(&self, project: &str, action: Action) -> Result<StackOutcome> {
         let members = self.stack_members(project).await?;
-        let outcome = match action {
-            Action::Start => self.start_in_order(&members).await,
-            Action::Stop => self.stop_in_order(&members).await,
-            Action::Restart => {
-                let stop = self.stop_in_order(&members).await;
-                let start = self.start_in_order(&members).await;
-                // End state is "started", so report the start failures.
-                StackOutcome {
-                    failed: start.failed,
-                    ..stop
-                }
-            }
-        };
-        Ok(outcome)
+        let mut failures = Vec::new();
+        if matches!(action, Action::Stop | Action::Restart) {
+            failures.extend(self.stop_in_order(&members).await?);
+        }
+        if matches!(action, Action::Start | Action::Restart) {
+            failures.extend(self.start_in_order(&members).await?);
+        }
+        Ok(StackOutcome {
+            total: members.len(),
+            failures,
+        })
     }
 
     /// The containers belonging to a compose project, with their service name
@@ -278,6 +279,7 @@ impl DockerHandle {
             .context("listing containers")?;
         let mut members = Vec::new();
         for c in containers {
+            let name = display_name(&c);
             let Some(labels) = c.labels else { continue };
             if labels.get("com.docker.compose.project").map(String::as_str) != Some(project) {
                 continue;
@@ -291,7 +293,12 @@ impl DockerHandle {
                 .get("com.docker.compose.depends_on")
                 .map(|s| parse_depends_on(s))
                 .unwrap_or_default();
-            members.push(Member { id, service, deps });
+            members.push(Member {
+                id,
+                name,
+                service,
+                deps,
+            });
         }
 
         // Belt and suspenders: a member may share another's network/ipc/pid
@@ -347,8 +354,7 @@ impl DockerHandle {
     /// failure — we retry until everything is running or [`STACK_START_TIMEOUT`]
     /// elapses, so we fall back to brute force only when the principled path
     /// didn't suffice.
-    async fn start_in_order(&self, members: &[Member]) -> StackOutcome {
-        let total = members.len();
+    async fn start_in_order(&self, members: &[Member]) -> Result<Vec<StackFailure>> {
         let ordered = topo_order(members);
         let id_by_service: HashMap<&str, &str> = members
             .iter()
@@ -360,7 +366,7 @@ impl DockerHandle {
         let mut started: HashSet<&str> = HashSet::new();
 
         loop {
-            let mut failed = 0;
+            let mut failures = Vec::new();
             for m in &ordered {
                 if started.contains(m.id.as_str()) || self.is_running(&m.id).await {
                     continue;
@@ -380,22 +386,16 @@ impl DockerHandle {
                     Ok(()) => {
                         started.insert(&m.id);
                     }
+                    Err(err) if is_forbidden(&err) => return Err(err),
                     Err(err) => {
-                        debug!(id = %m.id, service = %m.service, err = %format!("{err:#}"), "start attempt failed; will retry");
-                        failed += 1;
+                        debug!(id = %m.id, service = %m.service, err = %format!("{err:#}"), "start attempt failed");
+                        failures.push(StackFailure::new(m, err));
                     }
                 }
             }
 
-            if failed == 0 {
-                return StackOutcome { total, failed: 0 };
-            }
-            if Instant::now() >= deadline {
-                warn!(
-                    stack_unstarted = failed,
-                    "timed out starting all stack members"
-                );
-                return StackOutcome { total, failed };
+            if failures.is_empty() || Instant::now() >= deadline {
+                return Ok(failures);
             }
             tokio::time::sleep(DEP_POLL).await;
         }
@@ -406,20 +406,18 @@ impl DockerHandle {
     }
 
     /// Stop members in reverse dependency order.
-    async fn stop_in_order(&self, members: &[Member]) -> StackOutcome {
+    async fn stop_in_order(&self, members: &[Member]) -> Result<Vec<StackFailure>> {
         let mut ordered = topo_order(members);
         ordered.reverse();
-        let mut failed = 0;
+        let mut failures = Vec::new();
         for m in ordered {
-            if let Err(err) = self.apply(&m.id, Action::Stop).await {
-                warn!(id = %m.id, service = %m.service, err = %format!("{err:#}"), "stopping stack member failed");
-                failed += 1;
+            match self.apply(&m.id, Action::Stop).await {
+                Ok(()) => {}
+                Err(err) if is_forbidden(&err) => return Err(err),
+                Err(err) => failures.push(StackFailure::new(m, err)),
             }
         }
-        StackOutcome {
-            total: members.len(),
-            failed,
-        }
+        Ok(failures)
     }
 
     /// Poll a container's health until it reports healthy, or give up after
@@ -502,16 +500,35 @@ const DEP_POLL: Duration = Duration::from_secs(1);
 const STACK_START_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The outcome of a stack-wide action.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct StackOutcome {
+    /// How many containers the stack has.
     pub total: usize,
-    pub failed: usize,
+    pub failures: Vec<StackFailure>,
+}
+
+/// A container of a stack that could not be stopped or started.
+#[derive(Debug)]
+pub struct StackFailure {
+    /// The container's name.
+    pub container: String,
+    pub error: anyhow::Error,
+}
+
+impl StackFailure {
+    fn new(member: &Member, error: anyhow::Error) -> Self {
+        Self {
+            container: member.name.clone(),
+            error,
+        }
+    }
 }
 
 /// A compose stack member and its dependency edges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Member {
     id: String,
+    name: String,
     service: String,
     deps: Vec<Dep>,
 }
@@ -1366,6 +1383,7 @@ mod tests {
     fn member(service: &str, deps: &[&str]) -> Member {
         Member {
             id: format!("id-{service}"),
+            name: format!("stack-{service}-1"),
             service: service.to_string(),
             deps: deps
                 .iter()

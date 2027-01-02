@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,7 +32,7 @@ use tokio::io::AsyncWriteExt;
 use crate::auth::{self, Auth};
 use crate::collector::SharedDashboard;
 use crate::config::OverviewConfig;
-use crate::docker::{Action, DockerHandle, ExecSession, is_forbidden};
+use crate::docker::{Action, DockerHandle, ExecSession, StackFailure, is_forbidden};
 use crate::federation::NodeClient;
 use crate::model::{
     ContainerMetrics, ContainerState, Dashboard, HealthState, HostEntry, Port, Snapshot,
@@ -545,12 +546,22 @@ async fn stack_action(
     // Orchestrate dependency-aware: the docker layer reads the compose
     // depends_on labels and starts/stops members in the right order.
     match docker.stack_action(&name, parsed).await {
+        Ok(outcome) if outcome.failures.is_empty() => {
+            tracing::info!(%host, stack = %name, ?action, total = outcome.total, "applied stack action");
+        }
         Ok(outcome) => {
-            tracing::info!(
-                %host, stack = %name, ?action,
-                total = outcome.total, failed = outcome.failed,
-                "applied stack action"
+            let mut message = format!(
+                "{action} failed for {} of {} containers.",
+                outcome.failures.len(),
+                outcome.total
             );
+            for StackFailure { container, error } in &outcome.failures {
+                tracing::warn!(%host, stack = %name, ?action, %container, err = %format!("{error:#}"), "stack action failed for a container");
+                // The context around the root cause only repeats the action and
+                // the container's id.
+                let _ = write!(message, " {container}: {}.", error.root_cause());
+            }
+            return (StatusCode::BAD_GATEWAY, message).into_response();
         }
         Err(err) if is_forbidden(&err) => {
             mark_read_only(rt, &host);
@@ -2794,6 +2805,17 @@ mod tests {
         }
     }
 
+    /// Click an action button: POST `path` below host `local`.
+    async fn click(addr: &str, path: &str) -> (StatusCode, String) {
+        let response = reqwest::Client::new()
+            .post(format!("http://{addr}/host/local/api/{path}"))
+            .header("HX-Request", "true")
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.text().await.unwrap())
+    }
+
     async fn serve(app: Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -2832,27 +2854,56 @@ mod tests {
             ..FakeDaemon::default()
         };
         let addr = daemon.with_dockdoe().await;
-        let response = reqwest::Client::new()
-            .post(format!("http://{addr}/host/local/api/stack/shop/start"))
-            .header("HX-Request", "true")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        let (status, _) = click(&addr, "stack/shop/start").await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(daemon.calls(), ["start a", "start b", "start b"]);
+    }
+
+    #[tokio::test]
+    async fn a_stack_action_reports_the_members_it_failed_for() {
+        for action in ["stop", "restart"] {
+            let daemon = FakeDaemon {
+                answer: |call, _| match call {
+                    "stop a" => StatusCode::INTERNAL_SERVER_ERROR,
+                    _ => StatusCode::NO_CONTENT,
+                },
+                ..FakeDaemon::default()
+            };
+            let addr = daemon.with_dockdoe().await;
+            let (status, body) = click(&addr, &format!("stack/shop/{action}")).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{action}");
+            assert!(body.contains("1 of 2 containers"), "{body}");
+            assert!(body.contains("cannot stop a"), "{body}");
+            // The rest of the stack is still dealt with.
+            let expected: &[&str] = match action {
+                "stop" => &["stop b", "stop a"],
+                _ => &["stop b", "stop a", "start b"],
+            };
+            assert_eq!(daemon.calls(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_denied_stack_action_makes_the_host_read_only() {
+        for (running, action) in [(true, "stop"), (false, "start")] {
+            let daemon = FakeDaemon {
+                running,
+                answer: |_, _| StatusCode::FORBIDDEN,
+                ..FakeDaemon::default()
+            };
+            let addr = daemon.with_dockdoe().await;
+            let (status, body) = click(&addr, &format!("stack/shop/{action}")).await;
+            assert_eq!(status, StatusCode::OK, "{action}");
+            assert!(body.contains("host is read-only"), "{body}");
+            assert_eq!(daemon.calls().len(), 1, "one refusal is enough");
+        }
     }
 
     #[tokio::test]
     async fn a_failed_action_names_the_cause() {
         let addr = FakeDaemon::default().with_dockdoe().await;
-        let response = reqwest::Client::new()
-            .post(format!("http://{addr}/host/local/api/container/gone/start"))
-            .header("HX-Request", "true")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        let body = response.text().await.unwrap();
+        let (status, body) = click(&addr, "container/gone/start").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(body.contains("No such container: gone"), "{body}");
     }
 

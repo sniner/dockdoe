@@ -9,6 +9,11 @@ All notable, user-facing changes to DockDoe. The format is based on
 
 - **Starting a stack**: if one container did not start, containers that run once and end, such as a
   database migration, were started again and again for up to two minutes
+- **Failed stack actions**: DockDoe now shows which containers of a stack could not be started or
+  stopped, and why. Until now this was only in the log
+- **Stack actions on a read-only host**: when the socket proxy denies an action on a stack, the
+  buttons are now disabled at once, as they already were for single containers. "Start all" used to
+  keep trying for two minutes
 
 ## [0.13.3] — 2027-01-02
 
