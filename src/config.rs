@@ -293,6 +293,18 @@ pub fn load(path: Option<&Path>, cli: &Cli) -> Result<AppConfig> {
         bail!("api_token must not be empty (unset it to disable token access)");
     }
 
+    // The same for the login: blank credentials would turn it on and accept an
+    // empty form.
+    let auth_user = file.auth_user.or_else(|| cli.auth_user.clone());
+    let auth_password = file.auth_password.or_else(|| cli.auth_password.clone());
+    for (key, value) in [("auth_user", &auth_user), ("auth_password", &auth_password)] {
+        if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            bail!(
+                "{key} must not be empty (unset auth_user and auth_password to disable the login)"
+            );
+        }
+    }
+
     Ok(AppConfig {
         bind: file.bind.unwrap_or_else(|| cli.bind.clone()),
         db_path: file.db_path.unwrap_or_else(|| cli.db_path.clone()),
@@ -308,8 +320,8 @@ pub fn load(path: Option<&Path>, cli: &Cli) -> Result<AppConfig> {
             .unwrap_or_else(|| cli.allowed_hosts.clone()),
         apprise_url: file.apprise_url.or_else(|| cli.apprise_url.clone()),
         notify_delay_secs: file.notify_delay_secs.unwrap_or(cli.notify_delay_secs),
-        auth_user: file.auth_user.or_else(|| cli.auth_user.clone()),
-        auth_password: file.auth_password.or_else(|| cli.auth_password.clone()),
+        auth_user,
+        auth_password,
         cookie_secure: file.cookie_secure.unwrap_or(cli.cookie_secure),
         api_token,
         log: file.log.unwrap_or_else(|| cli.log.clone()),
@@ -628,6 +640,16 @@ mod tests {
         assert_eq!(file.overview_cpu_scale, Some(ScaleMode::Sqrt));
         assert_eq!(file.overview_mem_scale, Some(ScaleMode::Linear));
         assert_eq!(file.overview_mem_cap.as_deref(), Some("256G"));
+    }
+
+    #[test]
+    fn blank_login_credentials_are_rejected() {
+        for (user, password) in [("", ""), ("admin", ""), ("", "s3cret"), ("admin", "  ")] {
+            let args = ["dockdoe", "--auth-user", user, "--auth-password", password];
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(load(None, &cli).is_err(), "{user:?} / {password:?}");
+        }
+        assert_eq!(load(None, &default_cli()).unwrap().auth_user, None);
     }
 
     #[test]

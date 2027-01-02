@@ -13,6 +13,8 @@ All notable, user-facing changes to DockDoe. The format is based on
   missed samples at once afterwards, which distorted CPU, network and disk values in the charts
 - **`interval_secs = 0`** in `config.toml` is now rejected at startup. DockDoe used to start and
   then never showed any data
+- **Empty login credentials**: an empty user name or password, for example from an unset variable
+  in a compose file, is now rejected at startup. DockDoe used to accept a login with empty fields
 
 ## [0.13.2] — 2027-01-01
 

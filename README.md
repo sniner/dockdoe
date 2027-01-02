@@ -281,7 +281,8 @@ whenever the UI is exposed beyond localhost.
 Set both `--auth-user` / `DOCKDOE_AUTH_USER` and `--auth-password` /
 `DOCKDOE_AUTH_PASSWORD` to put the web UI behind a login. There is one credential
 pair — no user database, no sign-up. Leave both unset to keep the UI open;
-setting only one is treated as a misconfiguration and refuses to start.
+setting only one, or setting one to an empty value, is treated as a
+misconfiguration and refuses to start.
 
 Logging in sets a session cookie, so the credentials are sent only once (not on
 every request like HTTP Basic Auth), and you can log out again from the header.
