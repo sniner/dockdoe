@@ -269,6 +269,7 @@ as a stop. Both states count as down for [notifications](#notifications).
 The start/stop/restart endpoints only accept requests carrying the
 `HX-Request` header that htmx sends with every request. A cross-site HTML form
 can't set custom headers, so drive-by POSTs from other websites are rejected.
+The [terminal](#terminal) only accepts connections from DockDoe's own pages.
 
 That check can't help against DNS rebinding, where the attacker's page ends up
 same-origin. For that, set `--allowed-hosts` (comma-separated, e.g.
@@ -317,16 +318,21 @@ before exposing it — this is a real shell into your containers.
 The terminal uses a **WebSocket**. Direct access needs nothing extra, but behind
 a reverse proxy you must allow the WebSocket upgrade for it to work. For example,
 in Nginx Proxy Manager tick *Websockets Support* on the proxy host; in a plain
-nginx config, forward the upgrade headers:
+nginx config, forward the upgrade headers and the original host:
 
 ```nginx
 location / {
     proxy_pass http://dockdoe:8080;
     proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
 }
 ```
+
+The `Host` header is required: DockDoe compares it with the address of the page
+that opens the terminal and rejects the connection if host or port differ. The
+terminal then shows only `[disconnected]`, and the log names both values.
 
 On a [federated](#multiple-hosts) host the terminal works too: the hub dials
 the node's exec WebSocket itself — authenticated with the host's `token`,

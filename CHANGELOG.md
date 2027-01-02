@@ -5,8 +5,17 @@ All notable, user-facing changes to DockDoe. The format is based on
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Terminal behind a reverse proxy**: the proxy now has to forward the original `Host` header,
+  otherwise the terminal does not connect. In nginx add `proxy_set_header Host $http_host;` to the
+  `location` block; the example in the README did not have this line
+
 ### Fixed
 
+- **Terminal**: other websites open in the same browser could connect to the terminal of a
+  container and run commands in it. DockDoe now accepts terminal connections only from its own
+  pages. Update soon, especially if you use DockDoe without a login
 - **Empty charts**: the charts on a container's page stayed empty for up to an hour after the
   container was created or started
 - **Spikes after an outage**: when a Docker host did not answer for a while, DockDoe took all

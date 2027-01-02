@@ -197,7 +197,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", axum::routing::post(logout))
-        .route("/host/{host}/ws/container/{id}/exec", get(ws_exec))
+        .route(
+            "/host/{host}/ws/container/{id}/exec",
+            get(ws_exec).layer(middleware::from_fn(require_same_origin)),
+        )
         .route("/assets/{*path}", get(asset))
         // Auth wraps everything (it allowlists /login and /assets internally);
         // the host check sits outside it so rejected hosts never reach auth.
@@ -294,6 +297,50 @@ fn is_htmx_request(headers: &HeaderMap) -> bool {
     headers
         .get("hx-request")
         .is_some_and(|v| v.as_bytes() == b"true")
+}
+
+/// CSRF guard for the terminal. The same-origin policy does not apply to
+/// WebSockets and a handshake cannot carry the htmx header, so any page open in
+/// the browser could connect. But the browser names that page in `Origin`.
+/// Bearer-authenticated requests (see [`BearerAuthed`]) are exempt.
+async fn require_same_origin(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if req.extensions().get::<BearerAuthed>().is_some() || is_same_origin(headers) {
+        return next.run(req).await;
+    }
+    tracing::warn!(
+        origin = ?headers.get(header::ORIGIN),
+        host = ?headers.get(header::HOST),
+        "terminal connection rejected: it came from another site, or a reverse proxy \
+         does not forward the Host header"
+    );
+    (
+        StatusCode::FORBIDDEN,
+        "rejected: Origin does not match Host",
+    )
+        .into_response()
+}
+
+/// Whether `Origin` and `Host` name the same host and port. The scheme may
+/// differ, since a TLS proxy talks plain http to us. Only browsers send `Origin`;
+/// a request without it passes.
+fn is_same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let origin = origin.to_str().ok().and_then(|v| v.split_once("://"));
+    let (Some((scheme, authority)), Some(host)) = (origin, host) else {
+        return false;
+    };
+    // A browser omits the default port, a proxy may add it.
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    let strip = |s: &str| {
+        s.strip_suffix(default_port)
+            .unwrap_or(s)
+            .to_ascii_lowercase()
+    };
+    strip(authority) == strip(host)
 }
 
 /// Run the handler in a task of its own. hyper drops a handler as soon as its
@@ -2756,6 +2803,58 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         let body = response.text().await.unwrap();
         assert!(body.contains("No such container: gone"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_terminal_is_only_open_to_our_own_pages() {
+        let addr = FakeDaemon::default().with_dockdoe().await;
+        let connect = async |origin: Option<&str>| {
+            let mut request = reqwest::Client::new()
+                .get(format!("http://{addr}/host/local/ws/container/a/exec"))
+                .header("Connection", "Upgrade")
+                .header("Upgrade", "websocket")
+                .header("Sec-WebSocket-Version", "13")
+                .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+            if let Some(origin) = origin {
+                request = request.header("Origin", origin);
+            }
+            request.send().await.unwrap().status()
+        };
+
+        let own = format!("http://{addr}");
+        assert_eq!(connect(Some(&own)).await, StatusCode::SWITCHING_PROTOCOLS);
+        // Not a browser: a federation hub or a script.
+        assert_eq!(connect(None).await, StatusCode::SWITCHING_PROTOCOLS);
+
+        // Another site, another application on the same machine, a sandboxed frame.
+        for origin in ["https://site.example", "http://127.0.0.1:1", "null"] {
+            assert_eq!(
+                connect(Some(origin)).await,
+                StatusCode::FORBIDDEN,
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_origin_compares_host_and_port() {
+        let same = |origin: &str, host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, origin.parse().unwrap());
+            headers.insert(header::HOST, host.parse().unwrap());
+            is_same_origin(&headers)
+        };
+        assert!(same("http://dockhost.lan:8080", "dockhost.lan:8080"));
+        assert!(same("http://[::1]:8080", "[::1]:8080"));
+        // Behind a TLS proxy.
+        assert!(same("https://dockdoe.example", "dockdoe.example"));
+        assert!(same("https://dockdoe.example", "DockDoe.example:443"));
+
+        assert!(!same("http://dockhost.lan:9000", "dockhost.lan:8080"));
+        assert!(!same("http://dockhost.lan", "dockhost.lan:8080"));
+        assert!(!same("https://dockdoe.example.net", "dockdoe.example"));
+        // A proxy that sends its own upstream name.
+        assert!(!same("https://dockdoe.example", "dockdoe:8080"));
     }
 
     #[test]
