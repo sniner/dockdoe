@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 
 use crate::docker::DockerClient;
@@ -58,7 +59,7 @@ pub async fn run(
         prune_interval = ?config.prune_interval,
         "starting metrics collector"
     );
-    let mut ticker = tokio::time::interval(config.interval);
+    let mut ticker = sample_ticker(config.interval);
     let mut bucketer = Bucketer::new(config.trend_bucket_secs, host.clone());
     let raw_retention_ms = duration_ms(config.raw_retention);
     let trend_retention_ms = duration_ms(config.trend_retention);
@@ -195,6 +196,15 @@ fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The clock of the collection loop. By default tokio makes up for missed ticks
+/// at once. After a daemon that did not answer for a while that would be a series
+/// of samples milliseconds apart, and CPU and I/O rates over such a span are noise.
+fn sample_ticker(interval: Duration) -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticker
+}
+
 /// How many sample cycles between retention prunes: prune roughly every
 /// `prune_interval`, given one sample every `interval`. Floors to at least 1 so
 /// a `prune_interval` at or below one sample cycle prunes every cycle rather
@@ -206,6 +216,20 @@ fn prune_cadence(prune_interval: Duration, interval: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_cycle_is_not_followed_by_a_burst() {
+        let interval = Duration::from_secs(3);
+        let mut ticker = sample_ticker(interval);
+        ticker.tick().await;
+        // A daemon that hangs keeps one cycle busy for many intervals.
+        tokio::time::advance(interval * 8).await;
+        ticker.tick().await;
+
+        let resumed = tokio::time::Instant::now();
+        ticker.tick().await;
+        assert_eq!(resumed.elapsed(), interval);
+    }
 
     #[test]
     fn prune_cadence_batches_by_interval() {

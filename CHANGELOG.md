@@ -9,6 +9,8 @@ All notable, user-facing changes to DockDoe. The format is based on
 
 - **Empty charts**: the charts on a container's page stayed empty for up to an hour after the
   container was created or started
+- **Spikes after an outage**: when a Docker host did not answer for a while, DockDoe took all
+  missed samples at once afterwards, which distorted CPU, network and disk values in the charts
 
 ## [0.13.2] — 2027-01-01
 

@@ -43,6 +43,10 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 webpki-root-certs = "1.0.7"
 
+[dev-dependencies]
+# The paused clock, for tests that depend on time.
+tokio = { version = "1.52.3", features = ["test-util"] }
+
 [profile.release]
 # Strip symbols so every build (local, the from-source image, and the
 # cross-compiled release binaries) ships small without a separate strip step.
