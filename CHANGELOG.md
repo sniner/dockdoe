@@ -3,6 +3,13 @@
 All notable, user-facing changes to DockDoe. The format is based on
 [Keep a Changelog](https://keepachangelog.com).
 
+## [Unreleased]
+
+### Fixed
+
+- **Empty charts**: the charts on a container's page stayed empty for up to an hour after the
+  container was created or started
+
 ## [0.13.2] — 2027-01-01
 
 ### Added

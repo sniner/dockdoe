@@ -605,11 +605,12 @@ fn from_db(v: i64) -> u64 {
 
 /// Map a `(ts_ms, cpu_percent, mem_used, net_rx, net_tx, disk_read, disk_write)`
 /// row to a [`MetricPoint`]. The I/O columns are `NULL` when the runtime
-/// reported no network/block-I/O stats for the container.
+/// reported no network/block-I/O stats for the container. Without a CPU value
+/// the point reads 0 %, as it does in the live stream.
 fn row_to_point(r: &rusqlite::Row<'_>) -> rusqlite::Result<MetricPoint> {
     Ok(MetricPoint {
         ts_ms: from_db(r.get::<_, i64>(0)?),
-        cpu_percent: r.get(1)?,
+        cpu_percent: r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
         mem_used: r.get::<_, Option<i64>>(2)?.map(from_db),
         net_rx: r.get(3)?,
         net_tx: r.get(4)?,
@@ -1658,6 +1659,23 @@ mod tests {
         // Oldest first, only ts >= 5000.
         assert_eq!(points[0].ts_ms, 5_000);
         assert_eq!(points[1].ts_ms, 9_000);
+    }
+
+    #[test]
+    fn samples_without_a_cpu_value_do_not_empty_the_chart() {
+        // A stopped container has no CPU value, and neither has the first sample
+        // of a new one.
+        let store = Store::open_in_memory().unwrap();
+        for (ts, cpu) in [(1_000, None), (2_000, Some(20.0))] {
+            store
+                .insert_samples(HOST, ts, &[container_sample("a", cpu)])
+                .unwrap();
+        }
+
+        let points = store.recent_container_samples(HOST, "a", 0).unwrap();
+        let cpu: Vec<f64> = points.iter().map(|p| p.cpu_percent).collect();
+        assert_eq!(cpu, [0.0, 20.0]);
+        assert_eq!(points[0].mem_used, Some(123));
     }
 
     #[test]
