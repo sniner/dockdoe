@@ -405,8 +405,8 @@ async fn container_action(
             action_buttons(&host, &id, true).into_response()
         }
         Err(err) => {
-            tracing::warn!(%host, %id, ?action, %err, "container action failed");
-            (StatusCode::BAD_GATEWAY, format!("action failed: {err}")).into_response()
+            tracing::warn!(%host, %id, ?action, err = %format!("{err:#}"), "container action failed");
+            (StatusCode::BAD_GATEWAY, format!("action failed: {err:#}")).into_response()
         }
     }
 }
@@ -510,10 +510,10 @@ async fn stack_action(
             return stack_action_buttons(&host, &name, true).into_response();
         }
         Err(err) => {
-            tracing::warn!(%host, stack = %name, ?action, %err, "stack action failed");
+            tracing::warn!(%host, stack = %name, ?action, err = %format!("{err:#}"), "stack action failed");
             return (
                 StatusCode::BAD_GATEWAY,
-                format!("stack action failed: {err}"),
+                format!("stack action failed: {err:#}"),
             )
                 .into_response();
         }
@@ -638,8 +638,8 @@ async fn container_logs(
         Ok(text) if text.trim().is_empty() => html! { span.muted { "(no logs)" } }.into_response(),
         Ok(text) => render_log_lines(&strip_ansi(&text)).into_response(),
         Err(err) => {
-            tracing::warn!(%host, %id, %err, "fetching logs failed");
-            html! { span.muted { "Could not read logs: " (err) } }.into_response()
+            tracing::warn!(%host, %id, err = %format!("{err:#}"), "fetching logs failed");
+            html! { span.muted { "Could not read logs: " (format!("{err:#}")) } }.into_response()
         }
     }
 }
@@ -701,8 +701,8 @@ async fn stack_compose(
     let paths = match docker.compose_config_files(&name).await {
         Ok(paths) => paths,
         Err(err) => {
-            tracing::warn!(%host, stack = %name, %err, "resolving compose files failed");
-            return html! { span.muted { "Could not determine compose file: " (err) } }
+            tracing::warn!(%host, stack = %name, err = %format!("{err:#}"), "resolving compose files failed");
+            return html! { span.muted { "Could not determine compose file: " (format!("{err:#}")) } }
                 .into_response();
         }
     };
@@ -962,7 +962,7 @@ async fn exec_bridge(
                 tracing::warn!(%host, "host is read-only (proxy denied exec); disabling terminal");
             }
             // Surface the failure in the terminal itself, then close.
-            let msg = format!("\r\n\x1b[31mfailed to start terminal: {err}\x1b[0m\r\n");
+            let msg = format!("\r\n\x1b[31mfailed to start terminal: {err:#}\x1b[0m\r\n");
             let _ = socket.send(Message::Text(msg.into())).await;
             let _ = socket.close().await;
             return;
@@ -1050,7 +1050,7 @@ where
     match tokio::task::spawn_blocking(f).await {
         Ok(Ok(points)) => points,
         Ok(Err(err)) => {
-            tracing::warn!(%err, "loading chart points failed");
+            tracing::warn!(err = %format!("{err:#}"), "loading chart points failed");
             Vec::new()
         }
         Err(join_err) => {
@@ -2658,12 +2658,16 @@ mod tests {
         async fn action(
             State(daemon): State<Self>,
             Path((id, action)): Path<(String, String)>,
-        ) -> StatusCode {
+        ) -> Response {
+            if !["a", "b"].contains(&id.as_str()) {
+                let message = json!({"message": format!("No such container: {id}")});
+                return (StatusCode::NOT_FOUND, Json(message)).into_response();
+            }
             daemon.calls.lock().unwrap().push(format!("{action} {id}"));
             if action == "stop" {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            StatusCode::NO_CONTENT
+            StatusCode::NO_CONTENT.into_response()
         }
 
         /// Start the daemon and a DockDoe that monitors it as host `local`.
@@ -2738,6 +2742,20 @@ mod tests {
         }
         daemon.called(4).await;
         assert_eq!(daemon.calls(), ["stop b", "stop a", "start a", "start b"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_action_names_the_cause() {
+        let addr = FakeDaemon::default().with_dockdoe().await;
+        let response = reqwest::Client::new()
+            .post(format!("http://{addr}/host/local/api/container/gone/start"))
+            .header("HX-Request", "true")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("No such container: gone"), "{body}");
     }
 
     #[test]

@@ -379,7 +379,7 @@ impl DockerHandle {
                 match self.apply(&m.id, Action::Start).await {
                     Ok(()) => progressed = true,
                     Err(err) => {
-                        debug!(id = %m.id, service = %m.service, %err, "start attempt failed; will retry");
+                        debug!(id = %m.id, service = %m.service, err = %format!("{err:#}"), "start attempt failed; will retry");
                         failed += 1;
                     }
                 }
@@ -414,7 +414,7 @@ impl DockerHandle {
         let mut failed = 0;
         for m in ordered {
             if let Err(err) = self.apply(&m.id, Action::Stop).await {
-                warn!(id = %m.id, service = %m.service, %err, "stopping stack member failed");
+                warn!(id = %m.id, service = %m.service, err = %format!("{err:#}"), "stopping stack member failed");
                 failed += 1;
             }
         }
@@ -709,7 +709,7 @@ impl DockerClient {
                     Ok(Some(stats)) => Some((id, stats)),
                     Ok(None) => None,
                     Err(err) => {
-                        debug!(%id, %err, "fetching container stats failed");
+                        debug!(%id, err = %format!("{err:#}"), "fetching container stats failed");
                         None
                     }
                 })

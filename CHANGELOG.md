@@ -21,6 +21,8 @@ All notable, user-facing changes to DockDoe. The format is based on
 - **Actions on federated hosts**: the hub reported "node unreachable" when an action took longer than
   10 seconds, and the node broke the action off. The hub now waits up to 5 minutes. Update the nodes
   as well, so that they complete an action even if the connection to the hub is lost
+- **Error messages**: a failed action, log request or terminal now also shows the cause, such as
+  "port is already allocated", and so does the log
 
 ## [0.13.2] — 2027-01-01
 

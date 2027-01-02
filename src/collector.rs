@@ -74,7 +74,7 @@ pub async fn run(
         let containers = match docker.collect().await {
             Ok(containers) => containers,
             Err(err) => {
-                error!(%err, "collecting container metrics failed; keeping last snapshot");
+                error!(err = %format!("{err:#}"), "collecting container metrics failed; keeping last snapshot");
                 continue;
             }
         };
@@ -181,7 +181,7 @@ async fn persist(
 
     match result {
         Ok(Ok(())) => {}
-        Ok(Err(err)) => warn!(%err, "persisting metrics failed"),
+        Ok(Err(err)) => warn!(err = %format!("{err:#}"), "persisting metrics failed"),
         Err(join_err) => warn!(%join_err, "persistence task panicked"),
     }
 }

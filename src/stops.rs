@@ -64,7 +64,7 @@ impl Stops {
         .await;
         match result {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(%err, "storing a container stop failed"),
+            Ok(Err(err)) => warn!(err = %format!("{err:#}"), "storing a container stop failed"),
             Err(join_err) => warn!(%join_err, "storing a container stop panicked"),
         }
     }
